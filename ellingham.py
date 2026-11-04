@@ -54,7 +54,7 @@ import pandas as pd
 # ----------------------------------------------------------------------
 # Edit these to change what runs when no CLI flags are given. Any of them
 # can still be overridden on the command line, e.g. `--elements all`.
-DEFAULT_ELEMENTS = "Al,Sn,Sb,Cu,Cr,W,Mo,Co,Ni"   # comma-separated symbols, or "all"
+DEFAULT_ELEMENTS = "Ca,Sn,Sb,Bi,Y,Zr,La,Ce,Gd,Fe,C,Al,Mn,Ni,Co,Cu,Sc"   # comma-separated symbols, or "all"
 DEFAULT_TEMP_C = 1000.0                      # °C for Richardson lines / P_eq marks
 DEFAULT_PRESSURE_PA = 101325.0               # Pa, global partial pressure shift
 DEFAULT_FAMILIES = "oxides,carbides,hydrides,sulfides"
@@ -145,14 +145,118 @@ WORKBOOK_COLUMNS = ['phase_code', 'T0', 'T1', 'G0', 'G1', 'reaction', 'label_off
 PHASE_CODES = ('ss', 'ls', 'gs', 'sl', 'll', 'gl', 'sg', 'lg', 'gg', 'aux')
 
 def boudouard_reaction(T):
-    """C + CO2 = 2CO 
-    log(K_eq) = 9141/T - 0.000224*T -9.595 
+    """2CO = C + CO2
+    log(K_eq) = 9141/T + 0.000224*T -9.595 
     from Wikipedia """
-    R=8.314/1000  # kJ/(mol·K)
-    logK = lambda T: 9141/(T) - 0.000224*(T) -9.595
+    R= 8.314462618e-3  # kJ/(mol·K)
+    logK = lambda T: 9141/(T) + 0.000224*(T) -9.595
     K_eq = 10**logK(T)
-    G_f = -R * (T) * np.log(K_eq) # Gibbs free energy in kJ/mol
+    G_f = -R * (T) * np.log10(K_eq) # Gibbs free energy in kJ/mol
     return G_f
+
+def formation_energy(spec, T):
+    """Standard free energy of formation (kJ/mol) of one species at T (K).
+
+    `spec` can be:
+      * a number                  -> constant dGf
+      * (dH, dS)                  -> dGf = dH - T*dS   (kJ/mol, kJ/mol/K)
+      * (T_points, G_points)      -> interpolated table (end slopes extended)
+      * a callable f(T)           -> any function of T
+      * None / 0                  -> element in its standard state
+    """
+    T = np.asarray(T, dtype=float)
+    if spec is None:
+        return np.zeros_like(T)
+    if callable(spec):
+        return np.asarray(spec(T), dtype=float)
+    if np.isscalar(spec):
+        return np.full_like(T, float(spec))
+    a, b = spec
+    if np.isscalar(a) and np.isscalar(b):
+        return a - T * b
+    Tp, Gp = np.asarray(a, float), np.asarray(b, float)
+    order = np.argsort(Tp)
+    Tp, Gp = Tp[order], Gp[order]
+    lo = (Gp[1] - Gp[0]) / (Tp[1] - Tp[0])
+    hi = (Gp[-1] - Gp[-2]) / (Tp[-1] - Tp[-2])
+    out = np.interp(T, Tp, Gp)
+    out = np.where(T < Tp[0], Gp[0] + lo * (T - Tp[0]), out)
+    return np.where(T > Tp[-1], Gp[-1] + hi * (T - Tp[-1]), out)
+
+
+def free_energy_reaction(reactants, products, T, formation, per=None):
+    """Reaction free energy from standard free energies of formation (kJ/mol).
+
+        dG_rxn(T) = sum(nu * dGf)[products] - sum(nu * dGf)[reactants]
+
+    reactants, products: {species name: coefficient}, e.g. {'Fe': 2, 'O2': 1}, {'FeO': 2}
+    T:         temperature(s) in K
+    formation: {species name: spec} where spec is anything formation_energy() accepts.
+               Species not listed (elements such as Fe, O2) are taken as 0.
+    per:       species name to normalise to one mole of it (e.g. 'O2' for Ellingham lines)
+
+    Example:
+        formation = {'FeO': (-272.0, -0.0646)}            # (dH kJ/mol, dS kJ/mol/K)
+        free_energy_reaction({'Fe': 2, 'O2': 1}, {'FeO': 2}, 1000, formation, per='O2')
+    """
+    T = np.asarray(T, dtype=float)
+    g = sum(nu * formation_energy(formation.get(s), T) for s, nu in products.items()) \
+        - sum(nu * formation_energy(formation.get(s), T) for s, nu in reactants.items())
+    if per is not None:
+        nu = reactants.get(per, products.get(per))
+        if not nu:
+            raise ValueError(f"'{per}' does not appear in the reaction")
+        g = g / nu
+    return g
+
+
+def reaction_label(reactants, products):
+    """{'Fe': 2, 'O2': 1}, {'FeO': 2} -> '2Fe + O$_2$ = 2FeO' (same style as the diagram labels)."""
+    side = lambda d: ' + '.join((f'{nu:g}' if nu != 1 else '') + s for s, nu in d.items())
+    return format_reaction(f'{side(reactants)} = {side(products)}')
+
+
+def plot_free_energy_reactions(reactions, formation, tmin=300, tmax=2000, per=None,
+                               ax=None, kelvin=True, npts=400):
+    """Plot dG vs T for several reactions given only formation free energies.
+
+    reactions: list of (reactants, products) dict pairs.
+    """
+    if ax is None:
+        _, ax = plt.subplots(figsize=(10, 7))
+    T = np.linspace(tmin, tmax, npts)
+    x = T if kelvin else T - 273.15
+    for reactants, products in reactions:
+        ax.plot(x, free_energy_reaction(reactants, products, T, formation, per),
+                label=reaction_label(reactants, products))
+    ax.axhline(0, color='k', lw=1)
+    ax.set_xlabel('Temperature (K)' if kelvin else 'Temperature (°C)')
+    ax.set_ylabel(r'$\Delta G^\circ$ (kJ' + (f' per mol {format_reaction(per)}' if per else '') + ')')
+    ax.grid(alpha=0.3)
+    ax.legend(fontsize=8)
+    return ax
+
+
+def plot_formation_energies(formation, species=None, tmin=300, tmax=2000,
+                            ax=None, kelvin=True, npts=400):
+    """Plot the standard free energy of formation dGf(T) of each species vs T.
+
+    formation: {species name: spec} (anything formation_energy() accepts).
+    species:   names to plot (default: all keys of `formation`).
+    """
+    if ax is None:
+        _, ax = plt.subplots(figsize=(10, 7))
+    T = np.linspace(tmin, tmax, npts)
+    x = T if kelvin else T - 273.15
+    for name in (species or list(formation)):
+        ax.plot(x, formation_energy(formation[name], T), label=format_reaction(name))
+    ax.axhline(0, color='k', lw=1)
+    ax.set_xlabel('Temperature (K)' if kelvin else 'Temperature (°C)')
+    ax.set_ylabel(r'$\Delta G_f^\circ$ (kJ/mol)')
+    ax.grid(alpha=0.3)
+    ax.legend(fontsize=8)
+    return ax
+
 
 def empty_phase_dict():
     return {phase_code: EMPTY() for phase_code in PHASE_CODES}
@@ -316,6 +420,35 @@ def declutter_label_positions(entries, min_gap, x_tolerance=250):
 
     return adjusted
 
+LABEL_MARGIN_K = -700.0   # left edge of the diagram; reaction labels sit in this margin
+X_BOUNDS = (LABEL_MARGIN_K, 2000)   # K, shared with ellingham_v6.py
+Y_BOUNDS = (-2000, 500)             # kJ per mol of gas, shared with ellingham_v6.py
+
+
+def format_reaction(raw):
+    """Sheet reaction text -> the plain-formula style used by ellingham_v6.py,
+    e.g. '$2Mg + O_2 = 2MgO$' -> '2Mg + O$_2$ = 2MgO' with proper subscripts."""
+    text = str(raw).replace('$', '').replace('\\', '')
+    text = re.sub(r'frac\{([^{}]+)\}\{([^{}]+)\}', r'(\1/\2)', text)
+    text = re.sub(r'_\{([^{}]+)\}', r'\1', text)
+    text = re.sub(r'_(\d)', r'\1', text)
+    text = re.sub(r'\s+', ' ', text).strip()
+    return re.sub(r'(?<=[A-Za-z])(\d+(?:\.\d+)?)', r'$_{\1}$', text)
+
+
+def spread_labels(ys, min_gap):
+    """y positions with at least min_gap between neighbours, kept close to the originals."""
+    order = np.argsort(ys)
+    out = np.array(ys, dtype=float)
+    for a, b in zip(order[:-1], order[1:]):
+        if out[b] - out[a] < min_gap:
+            out[b] = out[a] + min_gap
+    for a, b in zip(order[::-1][1:], order[::-1][:-1]):
+        if out[b] - out[a] < min_gap:
+            out[a] = out[b] - min_gap
+    return out
+
+
 def plot_family(ax, phases, color, title, ylabel, compound,
                 xlabel='Temperature (°C)'):
     """Draw one Ellingham diagram. `compound` names the legend box
@@ -341,27 +474,22 @@ def plot_family(ax, phases, color, title, ylabel, compound,
         ss_rows_unique.append(row)
     ss_rows = ss_rows_unique
 
-    label_fontsize = 8 if len(ss_rows) <= 20 else (7 if len(ss_rows) <= 40 else 6)
-    label_entries = [[float(row[0]) - 25, float(row[2]) + float(row[5]), row[4]]
-                     for row in ss_rows]
-    placed = declutter_label_positions(label_entries, min_gap=10)
-        
-    for row, (label_x, label_y, text) in zip(ss_rows, placed):
-        label_x += 273.15
-        anchor_y = float(row[2])
-        if abs(label_y - anchor_y) > 6:
-            ax.plot([label_x, float(row[0])], [label_y, anchor_y],
-                    color=color, alpha=0.35, linewidth=0.6, zorder=1)
-        ax.text(label_x, label_y, text,
-                horizontalalignment='right', verticalalignment='center',
-                fontsize=label_fontsize,
-                bbox=dict(boxstyle='round,pad=0.1', facecolor='white',
-                           edgecolor='none', alpha=0.7))
+    label_fontsize = 9 if len(ss_rows) <= 20 else (8 if len(ss_rows) <= 40 else 6)
+    anchors = [(float(row[0]) + 273.15, float(row[2])) for row in ss_rows]
+    label_y = spread_labels([a[1] for a in anchors], 7.5 * label_fontsize)
+    for row, (x0, y0), y_l in zip(ss_rows, anchors, label_y):
+        ax.annotate(format_reaction(row[4]), xy=(x0, y0),
+                    xytext=(LABEL_MARGIN_K + 10, y_l), fontsize=label_fontsize,
+                    color=color, ha='left', va='center', annotation_clip=False,
+                    bbox=dict(boxstyle='round,pad=0.15', facecolor='white', edgecolor=color, lw=0.6),
+                    arrowprops=dict(arrowstyle='-', color=color, alpha=0.8,
+                                    lw=0.9, shrinkA=0, shrinkB=0, relpos=(1, 0.5)))
+        ax.plot(x0, y0, 'o', color=color, ms=4, zorder=9, clip_on=False)
 
     xticks = list(range(0, 2001, 100))
-    yticks = np.arange(-2500, 500, 100)
-    ax.set_xlim([-500, 2000]); 
-    ax.set_ylim([-2500, 500]);  ax.set_yticks(yticks)
+    yticks = np.arange(Y_BOUNDS[0], Y_BOUNDS[1] + 1, 100)
+    ax.set_xlim(list(X_BOUNDS))
+    ax.set_ylim(list(Y_BOUNDS));  ax.set_yticks(yticks)
     for line in xticks:
         ax.axvline(line, color='0.5', alpha=0.5, zorder=-9)
     ax.axvline(0, color='k'); ax.axhline(0, color='k')
@@ -371,8 +499,9 @@ def plot_family(ax, phases, color, title, ylabel, compound,
     ax.set_ylabel(ylabel)
 
     # ---- legend box: metal state x compound state ----
-    rectpos = [0, 1000, -2400, -2000]
-    rectpos1 = [0, 1000, -2400, -2000]
+    y_bottom = ax.get_ylim()[0]
+    rectpos = [0, 1000, y_bottom + 100, y_bottom + 500]
+    rectpos1 = [0, 1000, y_bottom + 100, y_bottom + 500]
     ax.add_patch(patches.Rectangle(
         (rectpos[0], rectpos[2]),
         rectpos[1] - rectpos[0], rectpos[3] - rectpos[2]+50,
@@ -405,7 +534,7 @@ def plot_family(ax, phases, color, title, ylabel, compound,
         ((rectpos[1]-rectpos[0])/4, rectpos[3]-300, '--', 0.3, f'Metal liquid, {compound} gas'),
         ((rectpos[1]-rectpos[0])*3/4, rectpos[3]-300, ':',  0.3, f'Metal gas, {compound} gas'),
     ]
-    for i, (x0, y0, ls, a, label) in enumerate(key):
+    for (x0, y0, ls, a, label) in key:
         y = [y0, y0]
         ax.plot([x0, x0 + 100], y, color=c, ls=ls, alpha=a, label=label)
 
@@ -444,7 +573,7 @@ def save_family_figure(name):
 def apply_pressure_shift(phases, pressure):
     """Shifts Delta G values based on non-standard gas pressure."""
     
-    R_kJ = 0.008314
+    R_kJ = 8.314462618e-3  # kJ/(mol K)
     ln_P = np.log(pressure/101325)
     
     shifted_phases = {}
@@ -501,7 +630,7 @@ REFERENCE_GAS_LINES = {
     'CCO2': dict(g0=-94.2*4.184, g1=-95.9*4.184, T0=0,T1=3400,
               reaction=r'$2C + O_2 = 2CO2$', color="#3D3C3C"),
     'C': dict(g0=boudouard_reaction(-273), g1=boudouard_reaction(3400), T0=0, T1=3400,
-              reaction=r'$C + CO_2 = 2CO$', color='k'),
+              reaction=r'$2CO = C + CO_2$', color='k'),
 }
 
 
@@ -535,10 +664,10 @@ def add_ratio_nomograph(ax, point_label, ratio_label, T_right=2000, T_left=0, ou
     """
     line = REFERENCE_GAS_LINES[point_label]
     color = line['color']
-    R_kJ = 0.008314
+    R_kJ = 8.314462618e-3
     G_line_right = line['g0'] + (line['g1'] - line['g0']) / (line['T1'] - line['T0']) * (T_right - line['T0'])
 
-    major_exps = [-60,-55,-50,-45,-40, -35,-30,-25,-20,-15,-10,-5, 0, 5, 10, 15, 20,25,30,35,40,45,50,55,60]
+    major_exps = [-120, -110, -100, -90, -80, -70, -60, -50, -40, -30, -20, -10, 0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120]
     ratios = [10.0**e for e in major_exps]
     G_major = [G_line_right - R_kJ * T_right * np.log(r) for r in ratios]
 
@@ -579,11 +708,11 @@ def add_pressure_nomograph(ax, T_right=2000, T_left=0, minor_step=1, eq_kind='pr
                 marker always names the species that scale is actually for,
                 instead of a generic/misleading 'O'.
     """
-    R_kJ = 0.008314
-    reference = 1.0 if eq_kind == 'activity' else 101325.0
+    R_kJ = 8.314462618e-3  # kJ/(mol K)
+    reference = 1.0   # 1 atm standard state (pressures in atm) or unit activity for carbides
 
     # Major tick exponents (powers of 10)
-    major_exps = [-60,-55,-50,-45,-40, -35, -30, -25, -20, -15, -10, -5, 0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55, 60]
+    major_exps = [-120,-110, -100, -90, -80, -70, -60, -50, -40, -30, -20, -10, 0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120]
     P_major = [10**e for e in major_exps]
     
     # Minor ticks: evenly spaced in the exponent between major ticks
@@ -623,7 +752,7 @@ def add_pressure_nomograph(ax, T_right=2000, T_left=0, minor_step=1, eq_kind='pr
     if eq_kind == 'activity':
         ax2.set_ylabel(r'Carbon activity $a$(C)', fontsize=10, color='#333333')
     else:
-        ax2.set_ylabel(rf'Equilibrium $P$({gas_plain}) (Pa)', fontsize=10, color='#333333')
+        ax2.set_ylabel(rf'Equilibrium $P$({gas_plain}) (atm)', fontsize=10, color='#333333')
     ax2.tick_params(axis='y', colors='#333333')
     
     if gas_label:
@@ -640,58 +769,60 @@ def add_markings_for_elements(ax, phases, elements_list, temp, family_color, eq_
     (Pa) for every family except carbides, which react with solid carbon
     and so get a carbon *activity* instead — for use in a results table
     """
-    R_kJ = 0.008314
+    R_kJ = 8.314462618e-3  # same constant as ellingham_v6.py
     T_O = 0.0
     G_O = 0.0
     T_right = 2000.0  # Matches the right edge of the plot
 
     table_rows = []
     for element in elements_list:
-        target_row = None
+        # every reaction of this element; if no segment covers `temp`, the
+        # nearest segment's straight line is interpolated/extended to it
+        by_reaction = {}
         for phase, arr in phases.items():
             if arr.size == 0: continue
             for row in arr:
                 if element_from_reaction(row[4]).lower() == element.lower():
-                    T0, T1 = float(row[0]), float(row[1])
-                    if T0 <= temp <= T1:
-                        target_row = row
-                        break
-            if target_row is not None: break
-        
-        if target_row is None:
+                    by_reaction.setdefault(format_reaction(row[4]), []).append(row)
+
+        target_rows = []
+        for segs in by_reaction.values():
+            covering = [r for r in segs if float(r[0]) <= temp <= float(r[1])]
+            if covering:
+                target_rows.append(covering[0])
+            else:
+                target_rows.append(min(
+                    segs, key=lambda r: min(abs(temp - float(r[0])), abs(temp - float(r[1])))))
+
+        if not target_rows:
             print(f"Could not find valid segment for '{element}' at {temp}°C.")
             continue
-        
-        T0, T1, G0, G1 = float(target_row[0]), float(target_row[1]), float(target_row[2]), float(target_row[3])
-        
-        if T1 == T0: dG_std = G0
-        else: dG_std = G0 + (G1 - G0) * (temp - T0) / (T1 - T0)
 
-        # ΔG° = RT ln(Q) where Q is the reaction quotient at equilibrium:
-        # Q = P_anion (Pa, relative to the 101325 Pa standard state) for
-        # every gas-forming family, or Q = a_C (dimensionless carbon
-        # activity) for carbides.
-        if eq_kind == 'activity':
-            value = np.exp(dG_std / (R_kJ * temp))
-            value_str = f'{value:.2e}' if value < 1e-2 else f'{value:.3f}'
-        else:
-            value = 101325 * np.exp(dG_std / (R_kJ * temp))
-            value_str = f'{value:.2e}' if value < 1e-3 else f'{value:.1f}'
-        table_rows.append((element.upper(), dG_std, value_str))
+        for target_row in target_rows:
+            T0, T1, G0, G1 = float(target_row[0]), float(target_row[1]), float(target_row[2]), float(target_row[3])
 
-        # Calculate Richardson line
-        slope = (dG_std - G_O) / (temp - T_O)
-        G_right = slope * (T_right - T_O)
-        
-        # Draw the line with clip_on=False so it touches the exact right spine
-        ax.plot([T_O, T_right], [G_O, G_right], color=family_color, linestyle='--', 
-                linewidth=1.5, alpha=0.7, zorder=5, clip_on=False)
-        
-        # Mark the exact point on the curve
-        ax.plot(temp, dG_std, 'o', color=family_color, markersize=8, zorder=10, 
-                markeredgecolor='white', markeredgewidth=1.5)
-                
-        ax.plot(T_right, G_right, 's', color=family_color, markersize=5, zorder=11, clip_on=False)
+            if T1 == T0: dG_std = G0
+            else: dG_std = G0 + (G1 - G0) * (temp - T0) / (T1 - T0)
+            temp_k = temp + 273.15   # the plot x-axis and RT are in kelvin
+
+            # ΔG° = RT ln(Q): Q = P (atm, 1 atm standard state) for gas-forming
+            # families, or the dimensionless carbon activity for carbides.
+            value = np.exp(dG_std / (R_kJ * temp_k))
+            if eq_kind == 'activity':
+                value_str = f'{value:.2e}' if value < 1e-2 else f'{value:.3f}'
+            else:
+                value_str = f'{value:.2e}'
+            table_rows.append((format_reaction(target_row[4]), dG_std, value_str))
+
+            slope = (dG_std - G_O) / (temp_k - T_O)
+            G_right = slope * (T_right - T_O)
+
+            # clip_on=False so the line touches the exact right spine
+            ax.plot([T_O, T_right], [G_O, G_right], color=family_color, linestyle='--',
+                    linewidth=1.5, alpha=0.7, zorder=5, clip_on=False)
+            ax.plot(temp_k, dG_std, 'o', color=family_color, markersize=8, zorder=10,
+                    markeredgecolor='white', markeredgewidth=1.5)
+            ax.plot(T_right, G_right, 's', color=family_color, markersize=5, zorder=11, clip_on=False)
 
     return table_rows
 
@@ -704,26 +835,40 @@ def render_equilibrium_table(table_ax, table_rows, eq_kind, gas_label, temp, fam
     if not table_rows:
         return
 
-    quantity_header = 'Carbon\nactivity a(C)' if eq_kind == 'activity' else f'P({gas_label})\n(Pa)'
-    col_labels = ['Element', 'ΔG°\n(kJ/mol)', quantity_header]
+    quantity_header = 'a(C)\n(activity)' if eq_kind == 'activity' else f'P({format_reaction(gas_label)})\n(atm)'
+    gas_unit = 'C' if eq_kind == 'activity' else format_reaction(gas_label)
+    col_labels = ['Reaction', f'ΔG°\n(kJ/mol {gas_unit})', quantity_header]
+    table_rows = sorted(table_rows, key=lambda row: row[1])  # most negative ΔG° (oxidizes first) on top
     cell_text = [[element, f'{dG_std:.1f}', value_str] for element, dG_std, value_str in table_rows]
 
     table_ax.set_title(f'Equilibrium values\nat {temp:g} °C', fontsize=10, fontweight='bold', pad=14)
     table = table_ax.table(cellText=cell_text, colLabels=col_labels,
-                            colWidths=[0.28, 0.32, 0.40],
-                            loc='upper right', cellLoc='center', bbox=[0, 0.05, 1, 0.8])
+                           colWidths=[0.50, 0.22, 0.28], loc='upper left', cellLoc='center',
+                           bbox=[0, 0.02, 1, 0.9])
     table.auto_set_font_size(False)
     table.set_fontsize(9)
-    for (row, _col), cell in table.get_celld().items():
+    for (row, col), cell in table.get_celld().items():
         cell.set_edgecolor('#cccccc')
-        cell.set_height(cell.get_height() * (1.9 if row == 0 else 1.6))
         if row == 0:
-            cell.set_facecolor(family_color)
+            cell.set_facecolor('#305496')
             cell.set_text_props(color='white', fontweight='bold', fontsize=8)
+        else:
+            cell.set_text_props(color=family_color if col == 0 else 'black')
 
 # ======================================================================
 # MAIN EXECUTION
 # ======================================================================
+def place_table_next_to_axes(fig, table_ax, width=0.22, gap=0.012):
+    """Put the table directly to the right of the diagram, past any extra
+    nomograph scales, instead of at a fixed distance."""
+    fig.canvas.draw()
+    renderer = fig.canvas.get_renderer()
+    right = max(a.get_tightbbox(renderer).transformed(fig.transFigure.inverted()).x1
+                for a in fig.axes if a is not table_ax)
+    pos = table_ax.get_position()
+    table_ax.set_position([right + gap, pos.y0, width, pos.height])
+
+
 def resolve_family_names(family_arg):
     if family_arg.lower() == 'all':
         return list(FAMILIES.keys())
@@ -855,6 +1000,7 @@ def main():
                 ax, final_phases, mark_elements, effective_temp, fam['color'], fam['eq_kind'])
             render_equilibrium_table(
                 table_ax, table_rows, fam['eq_kind'], fam['gas_plain'], effective_temp, fam['color'])
+            place_table_next_to_axes(fig, table_ax)
 
         if not has_marking:
             plt.tight_layout()

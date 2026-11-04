@@ -37,13 +37,14 @@ import numpy as np
 
 from ellingham import (add_pressure_nomograph, add_ratio_nomograph,
                        add_reference_gas_line, ensure_family_phase_data,
+                       place_table_next_to_axes, X_BOUNDS, Y_BOUNDS,
                        FAMILIES)
 from ellingham_v6_data import load_clean
 
 # ----------------------------------------------------------------------
 # User-editable defaults (any can be overridden on the command line)
 # ----------------------------------------------------------------------
-DEFAULT_ELEMENTS = "Sn,Sb,Bi"   # comma-separated symbols, or "all"
+DEFAULT_ELEMENTS = "Ca,Sn,Sb,Bi,Y,Zr,La,Ce,Gd,Fe,C,Al,Mn,Ni,Co,Cu,Sc"   # comma-separated symbols, or "all"
 DEFAULT_TMAX_K = 2000.0                  # right edge of the diagram (K)
 DEFAULT_TEMP_C = 1000.0                  # temperature (°C) for the equilibrium lines/table
 R_KJ = 8.314462618e-3                    # kJ/(mol K)
@@ -137,8 +138,8 @@ def mark_equilibria(ax, curves_by_id, temp_k, tmax):
         ax.plot([0, tmax], [0, g / temp_k * tmax], color=c, ls='--', lw=0.8,
                 alpha=0.45, zorder=5, clip_on=True)
         ax.plot(temp_k, g, 'o', color=c, ms=7, mec='white', mew=1.2, zorder=10)
-        p_pa = 101325.0 * np.exp(g / (R_KJ * temp_k))
-        rows.append((text, g, p_pa, c))
+        p_atm = np.exp(g / (R_KJ * temp_k))
+        rows.append((text, g, p_atm, c))
     return rows
 
 
@@ -150,8 +151,8 @@ def render_table(table_ax, rows, temp_c):
     rows = sorted(rows, key=lambda r: r[1])
     cells = [[t, f'{g:.1f}', f'{p:.2e}'] for t, g, p, _ in rows]
     table_ax.set_title(f'Equilibrium values\nat {temp_c:g} °C', fontsize=10, fontweight='bold', pad=14)
-    tbl = table_ax.table(cellText=cells, colLabels=['Reaction', 'ΔG°\n(kJ/mol O$_2$)', 'P(O$_2$)\n(Pa)'],
-                         colWidths=[0.52, 0.22, 0.26], loc='upper right', cellLoc='center',
+    tbl = table_ax.table(cellText=cells, colLabels=['Reaction', 'ΔG°\n(kJ/mol O$_2$)', 'P(O$_2$)\n(atm)'],
+                         colWidths=[0.50, 0.22, 0.28], loc='upper left', cellLoc='center',
                          bbox=[0, 0.02, 1, 0.9])
     tbl.auto_set_font_size(False)
     tbl.set_fontsize(9)
@@ -236,7 +237,7 @@ def mark_phase_transitions(ax, phase_data, elements, tmax, curves_by_reaction):
 def plot(reactions, curves, tmax, gas_scales=True, temp_c=None,
          title='Ellingham diagram — oxides', phase_data=None):
     fig = plt.figure(figsize=(22, 12))
-    gs = fig.add_gridspec(1, 2, width_ratios=[4, 1.5], wspace=0.3)
+    gs = fig.add_gridspec(1, 2, width_ratios=[4, 1.5], wspace=0.05)
     ax = fig.add_subplot(gs[0])
     table_ax = fig.add_subplot(gs[1])
     fig.subplots_adjust(left=0.05, right=0.99, top=0.88, bottom=0.08)
@@ -290,18 +291,18 @@ def plot(reactions, curves, tmax, gas_scales=True, temp_c=None,
     if not entries:
         raise SystemExit('No curves in the requested temperature range.')
 
-    all_dG = min(float(d.min()) for _, _, _, d in by_id)
-    ymin = max(all_dG, -1500.0) - 60   # ignore extreme low-T outliers
-    ymax = 120.0
+    ymin, ymax = Y_BOUNDS   # same bounds as ellingham.py
     ax.set_ylim(ymin, ymax)
-    ax.set_xlim(LEFT_MARGIN_K, tmax)
+    ax.set_xlim(X_BOUNDS[0], tmax)
     # reaction labels in the empty left-hand margin, joined to each line start
     label_y = spread([e[1] for e in entries], 0.016 * (ymax - ymin))
     for (x0, y0, text), y_l, c in zip(entries, label_y, entry_colour):
         ax.annotate(text, xy=(x0, y0), xytext=(LEFT_MARGIN_K + 10, y_l), fontsize=9,
                     color=c, ha='left', va='center', annotation_clip=False,
-                    arrowprops=dict(arrowstyle='-', color=c, alpha=0.35, lw=0.5,
-                                    shrinkA=1, shrinkB=0))
+                    bbox=dict(boxstyle='round,pad=0.15', facecolor='white', edgecolor=c, lw=0.6),
+                    arrowprops=dict(arrowstyle='-', color=c, alpha=0.8, lw=0.9,
+                                    shrinkA=0, shrinkB=0, relpos=(1, 0.5)))
+        ax.plot(x0, y0, 'o', color=c, ms=4, zorder=9, clip_on=False)
 
     if gas_scales:
         for key in ('H', 'C', 'CO', 'CCO2', 'CO2'):
@@ -330,6 +331,7 @@ def plot(reactions, curves, tmax, gas_scales=True, temp_c=None,
     ax.set_title(title, fontsize=14, fontweight='bold', pad=36)
     ax.set_xlabel('Temperature (K)')
     ax.set_ylabel(r'$\Delta G^\circ$ (kJ per mol O$_2$)')
+    place_table_next_to_axes(fig, table_ax)
     return fig
 
 

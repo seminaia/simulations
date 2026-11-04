@@ -215,7 +215,8 @@ def build_clean_workbook(raw=RAW_WORKBOOK, out=CLEAN_WORKBOOK):
 def ensure_clean_workbook(rebuild=False):
     """Build the clean workbook if it is missing or older than the raw file."""
     stale = (not CLEAN_WORKBOOK.exists()
-             or CLEAN_WORKBOOK.stat().st_mtime < RAW_WORKBOOK.stat().st_mtime)
+             or CLEAN_WORKBOOK.stat().st_mtime < RAW_WORKBOOK.stat().st_mtime
+             or CLEAN_WORKBOOK.stat().st_mtime < Path(__file__).stat().st_mtime)
     if rebuild or stale:
         build_clean_workbook()
     return CLEAN_WORKBOOK

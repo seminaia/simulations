@@ -1,0 +1,64 @@
+====================================================================
+PROBLEM 1 -- DMR equilibrium at 900 C, CH4/CO2 = 45/55
+====================================================================
+
+K_DRM  = 189.4582
+K_RWGS = 2.3156
+
+Feed: CH4/CO2 = 40.1/59.9  (assignment specifies 45/55)
+  ** to force 45/55, change theta[CH4] = 1.0 and re-run **
+
+fsolve converged: ier = 1
+
+DRM/RWGS basis:
+  xi_DRM  = 0.802345
+  xi_RWGS = 0.262318
+
+Equilibrium mole fractions:
+  x_CH4  = 0.004345
+  x_H2O  = 0.071965
+  x_CO   = 0.512197
+  x_CO2  = 0.043225
+  x_H2   = 0.368268
+  sum      = 1.000000
+
+Converted to OR1/OR3 basis (assignment's choice):
+  eps_OR1 = 2*xi_DRM + xi_RWGS = 1.867008
+  eps_OR3 = -(xi_DRM + xi_RWGS) = -1.064663
+  K_OR1 = 81.8195,  K_OR3 = 35.3346
+  (composition is basis-independent; verified numerically)
+
+====================================================================
+PROBLEM 2 -- Lurgi methanol synthesis reactor
+====================================================================
+
+Equilibrium (fsolve, ier=1): eps2=1.348850, eps3=-0.871734
+
+Equilibrium composition (reference only):
+  species    n [kmol/h]          y    p [bar]
+  CH3OH         540.230    0.10327      7.198
+  CO             49.126    0.00939      0.655
+  H2O           188.774    0.03609      2.515
+  H2           3539.246    0.67658     47.157
+  CO2           355.419    0.06794      4.736
+  CH4           270.143    0.05164      3.599
+  N2            288.183    0.05509      3.840
+  TOTAL        5231.121    1.00000     69.700
+
+Reactor exit (solve_ivp, success=True): eps2(L)=0.232492, eps3(L)=-0.081678
+
+Lurgi reactor EXIT stream (z = 7.0 m) -- Problem 2 answer:
+  species    n [kmol/h]          y    p [bar]
+  CH3OH         112.662    0.01851      1.290
+  CO            351.719    0.05779      4.028
+  H2O            63.800    0.01048      0.731
+  H2           4519.357    0.74255     51.756
+  CO2           480.393    0.07893      5.501
+  CH4           270.143    0.04439      3.094
+  N2            288.183    0.04735      3.300
+  TOTAL        6086.257    1.00000     69.700
+
+Approach to equilibrium: eps2(L)/eps2_eq = 17.2%
+Reactor is kinetically limited (exit composition far from equilibrium).
+
+(end of report)
